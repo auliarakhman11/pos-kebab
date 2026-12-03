@@ -392,8 +392,9 @@ export class OperasionalService {
    * POST /api/kebutuhan
    * Mencatat barang kebutuhan ke tabel jurnal dengan logika akuntansi:
    * 1. Generate kd_gabungan unik per item ('INV' + dmy + 5 random chars)
-   * 2. Cari harga pokok tertinggi di stok_gudang (bahan_id = barang_id, jenis_bahan = 2, jenis = 1, void = 0, qty > 0)
-   *    Rumus: max((harga + harga_hutang) / qty)
+   * 2. Cari harga pokok di stok_gudang berdasarkan tanggal terbaru dan data terbaru (tgl DESC, id DESC)
+   *    (bahan_id = barang_id, jenis_bahan = 2, jenis = 1, void = 0, qty > 0)
+   *    Rumus: (harga + harga_hutang) / qty
    * 3. Markup 10%: harga_bahan = harga + (harga * 10%). Jika tidak ketemu, harga_bahan = 0
    * 4. Insert Jurnal Debit (akun_id = 13, debit = harga_bahan * qty, kredit = 0, qty_debit = qty)
    * 5. Insert Jurnal Kredit (akun_id = 14, debit = 0, kredit = harga_bahan * qty, qty_kredit = qty)
@@ -488,9 +489,9 @@ export class OperasionalService {
           const randomStr = Math.random().toString(36).substring(2, 7).toUpperCase();
           const kdGabungan = `INV${dmy}${randomStr}`;
 
-          // 2. Cari Harga Pokok di tabel stok_gudang
+          // 2. Cari Harga Pokok di tabel stok_gudang (tanggal terbaru & data terbaru)
           // where: bahan_id = barang_id, jenis_bahan = 2, jenis = 1, void = 0, qty > 0
-          const stokGudangList = await tx.stokGudang.findMany({
+          const latestStokGudang = await tx.stokGudang.findFirst({
             where: {
               bahan_id: bId,
               jenis_bahan: 2,
@@ -498,6 +499,7 @@ export class OperasionalService {
               void: 0,
               qty: { gt: 0 },
             },
+            orderBy: [{ tgl: 'desc' }, { id: 'desc' }],
             select: {
               harga: true,
               harga_hutang: true,
@@ -505,20 +507,17 @@ export class OperasionalService {
             },
           });
 
-          let maxUnitPrice = 0;
-          for (const sg of stokGudangList) {
-            const totalBiaya = (Number(sg.harga) || 0) + (Number(sg.harga_hutang) || 0);
-            const unitPrice = totalBiaya / sg.qty;
-            if (unitPrice > maxUnitPrice) {
-              maxUnitPrice = unitPrice;
-            }
+          let latestUnitPrice = 0;
+          if (latestStokGudang) {
+            const totalBiaya = (Number(latestStokGudang.harga) || 0) + (Number(latestStokGudang.harga_hutang) || 0);
+            latestUnitPrice = totalBiaya / latestStokGudang.qty;
           }
 
           // 3. Markup Harga 10%
-          // Jika harga ditemukan, harga_bahan = harga + (harga * 10%). Jika tidak ketemu, harga_bahan = 0
+          // Jika harga ditemukan (> 0), harga_bahan = harga + (harga * 10%). Jika tidak ketemu, harga_bahan = 0
           let hargaBahan = 0;
-          if (maxUnitPrice > 0) {
-            hargaBahan = maxUnitPrice + (maxUnitPrice * 0.10);
+          if (latestUnitPrice > 0) {
+            hargaBahan = latestUnitPrice + (latestUnitPrice * 0.10);
           }
 
           const nmBarang = barangNameMap.get(bId) || `Barang #${bId}`;

@@ -143,9 +143,10 @@ export class CheckoutService {
     const uniqueBahanIds = Array.from(new Set(allRecipes.map((r) => r.bahan_id)));
 
     // Hitung Harga Satuan Bahan (HPP) sesuai instruksi dan referensi PHP:
-    // 1. Ambil harga tertinggi dari tabel stok_gudang (where jenis_bahan: 1, jenis: 1, void: 0, qty > 0, tgl >= '2026-02-22')
-    //    Rumus max: (COALESCE(harga, 0) + COALESCE(harga_hutang, 0)) / qty
-    //    Jika ditemukan, terapkan markup 10%: harga_bahan = dt_harga + (dt_harga * 10 / 100)
+    // 1. Ambil harga dari tanggal terbaru dan data terbaru (tgl DESC, id DESC) di tabel stok_gudang
+    //    (where jenis_bahan: 1, jenis: 1, void: 0, qty > 0, tgl >= '2026-02-22')
+    //    Rumus: (COALESCE(harga, 0) + COALESCE(harga_hutang, 0)) / qty
+    //    Jika ditemukan (> 0), terapkan markup 10%: harga_bahan = dt_harga + (dt_harga * 10 / 100)
     // 2. Jika tidak ada di stok_gudang, ambil dari tabel harga_bahan where bahan_id & kota_id (tanpa markup)
     // 3. Jika tetap kosong, fallback ke master bahan.harga / harga_beli atau 0
     const hppBahanMap = new Map<number, number>();
@@ -160,6 +161,7 @@ export class CheckoutService {
           qty: { gt: 0 },
           tgl: { gte: new Date('2026-02-22T00:00:00.000Z') },
         },
+        orderBy: [{ tgl: 'desc' }, { id: 'desc' }],
         select: {
           bahan_id: true,
           harga: true,
@@ -167,6 +169,13 @@ export class CheckoutService {
           qty: true,
         },
       });
+
+      const latestStokGudangMap = new Map<number, (typeof stokGudangList)[number]>();
+      for (const sg of stokGudangList) {
+        if (!latestStokGudangMap.has(sg.bahan_id)) {
+          latestStokGudangMap.set(sg.bahan_id, sg);
+        }
+      }
 
       const hargaBahanList = await prisma.hargaBahan.findMany({
         where: {
@@ -187,21 +196,18 @@ export class CheckoutService {
       const masterBahanMap = new Map(masterBahanList.map((mb) => [mb.id, mb.harga || mb.harga_beli || 0]));
 
       for (const bId of uniqueBahanIds) {
-        const sgMatching = stokGudangList.filter((s) => s.bahan_id === bId);
-        let maxUnitPrice = 0;
+        const latestSg = latestStokGudangMap.get(bId);
+        let latestUnitPrice = 0;
 
-        for (const sg of sgMatching) {
-          const totalBiaya = (Number(sg.harga) || 0) + (Number(sg.harga_hutang) || 0);
-          const unitPrice = totalBiaya / sg.qty;
-          if (unitPrice > maxUnitPrice) {
-            maxUnitPrice = unitPrice;
-          }
+        if (latestSg) {
+          const totalBiaya = (Number(latestSg.harga) || 0) + (Number(latestSg.harga_hutang) || 0);
+          latestUnitPrice = totalBiaya / latestSg.qty;
         }
 
         let hargaBahan = 0;
-        if (maxUnitPrice > 0) {
+        if (latestUnitPrice > 0) {
           // Sesuai kode PHP: jika ada di stok_gudang, ditambah markup 10%
-          hargaBahan = maxUnitPrice + (maxUnitPrice * 0.10);
+          hargaBahan = latestUnitPrice + (latestUnitPrice * 0.10);
         } else if (hargaBahanMap.has(bId) && (hargaBahanMap.get(bId) || 0) > 0) {
           // Sesuai kode PHP: jika tidak di stok_gudang, ambil dari harga_bahan (kota_id) tanpa markup
           hargaBahan = hargaBahanMap.get(bId)!;
